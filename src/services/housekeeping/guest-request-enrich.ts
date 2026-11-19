@@ -36,6 +36,9 @@ export async function fetchHrEmployeeNames(
   return map;
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /** Resolve hk_staff id from UI staff name or id. */
 export async function resolveGuestRequestAssignee(
   input: unknown,
@@ -51,6 +54,9 @@ export async function resolveGuestRequestAssignee(
     .eq("id", raw)
     .maybeSingle();
   if (byId?.id) return String(byId.id);
+
+  // HR employee ids are UUIDs — skip full hk_staff table scan.
+  if (UUID_RE.test(raw)) return raw;
 
   const { data: staffRows } = await supabase
     .from(staffTable)
@@ -82,6 +88,9 @@ export async function resolveGuestRequestAssigneeLabel(
 
   const employeeName = (await fetchHrEmployeeNames([raw])).get(raw);
   if (employeeName) return employeeName;
+
+  // UUID assignees already resolved via HR — no name-scan needed.
+  if (UUID_RE.test(raw)) return raw;
 
   const { data: staffRows } = await supabase
     .from(staffTable)

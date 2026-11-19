@@ -289,6 +289,110 @@ export const HkTaskService = {
     return this.get(taskId);
   },
 
+  /**
+   * Create + assign + start in one write path (single room sync / enrich / history).
+   * Used by HK Console "Create & Start" to avoid 3 sequential HTTP round-trips.
+   */
+  async createAndStart(input: Record<string, unknown>): Promise<HkTask> {
+    const rawAssignees = [
+      ...new Set(
+        (
+          (Array.isArray(input.assignedStaffIds)
+            ? input.assignedStaffIds
+            : Array.isArray(input.assignedTo)
+              ? input.assignedTo
+              : [input.assignedStaffIds ?? input.assignedTo ?? input.assignedStaff]
+          ) as unknown[]
+        )
+          .map((a) => String(a ?? "").trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (!rawAssignees.length) {
+      throw new AppError("Assign at least one housekeeper to start cleaning", 400);
+    }
+
+    let body = sanitizeHkTaskInput(input);
+    const schedule = parseHkTaskScheduleInput(input);
+    const roomKey = String(body.roomId ?? "").trim();
+    if (!roomKey) throw new AppError("roomId is required", 400);
+
+    const roomId = (await resolveRoomIdForTask(roomKey)) ?? roomKey;
+    body.roomId = roomId;
+    if (!body.id) body.id = hkModel.newId();
+    body.taskType = normalizeHkTaskType(body.taskType ?? "REGULAR_CLEANING");
+    body.priority = normalizeHkTaskPriority(body.priority ?? "MEDIUM");
+    if (body.bookingId === "") body.bookingId = null;
+    if (body.requestId === "") body.requestId = null;
+
+    const scheduleError = validateHkTaskScheduleNotInPast(schedule);
+    if (scheduleError) throw new AppError(scheduleError, 400);
+    Object.assign(body, buildHkTaskSchedulePayload(schedule));
+
+    const resolvedIds = (
+      await Promise.all(rawAssignees.map((raw) => resolveHkTaskAssignee(raw)))
+    ).filter((v): v is string => Boolean(v));
+    const labels = await Promise.all(
+      rawAssignees.map(async (raw) => (await resolveHkTaskAssigneeLabel(raw)) || raw),
+    );
+    if (!resolvedIds.length) {
+      throw new AppError("Assign at least one housekeeper to start cleaning", 400);
+    }
+
+    const now = new Date().toISOString();
+    const assigneeLabel = labels.join(", ");
+    const resolvedAssignee = resolvedIds[0] ?? null;
+
+    body.status = "IN_PROGRESS";
+    body.assignedTo = resolvedAssignee;
+    body.assignedStaffIds = resolvedIds;
+    body.assignedAt = now;
+    body.startedAt = now;
+
+    let saved: HkTask;
+    try {
+      saved = await persistHkTaskRow(
+        body,
+        { mode: "create" },
+        { assigned: assigneeLabel || undefined },
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/assigned_staff_ids/i.test(message)) throw error;
+      delete body.assignedStaffIds;
+      saved = await persistHkTaskRow(
+        body,
+        { mode: "create" },
+        { assigned: assigneeLabel || undefined },
+      );
+    }
+
+    await syncHkRoomForTask(
+      roomId,
+      {
+        status: "INSPECTING",
+        assignedTo: resolvedAssignee,
+      },
+      { assigned: assigneeLabel || undefined },
+    );
+
+    if (body.requestId) {
+      await GuestRequestService.syncFromTask(String(body.requestId), "CREATED");
+    }
+
+    const row = await enrichHkTask(saved);
+
+    await appendHistory({
+      user: assigneeLabel || String(resolvedAssignee ?? "Housekeeper"),
+      category: "Cleaning",
+      action: "Task started",
+      room: row.roomNo ?? roomId,
+      details: `${row.taskNumber ?? saved.id} created and started`,
+    });
+
+    return row;
+  },
+
   async assign(id: string, assignees: string | string[]): Promise<HkTask> {
     const resolved = await resolveHkTaskId(id);
     if (!resolved) throw new NotFoundError("Task not found");

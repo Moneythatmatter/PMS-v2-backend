@@ -50,6 +50,7 @@ router.get("/tasks", tasks.listTasks);
 router.get("/tasks/room/:roomId/active", tasks.getActiveTaskForRoom);
 router.get("/tasks/:id", tasks.getTask);
 router.post("/tasks", tasks.createTask);
+router.post("/tasks/create-and-start", tasks.createAndStartTask);
 router.post("/tasks/:id/assign", tasks.assignTask);
 router.post("/tasks/:id/start", tasks.startTask);
 router.post("/tasks/:id/complete", tasks.completeTask);

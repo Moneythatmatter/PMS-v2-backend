@@ -775,6 +775,65 @@ export const PosService = {
     return { session, ...details };
   },
 
+  /** Close order + table session after the bill is fully paid (idempotent). */
+  async closeSettledOrder(input: {
+    orderId: string;
+    order?: Row | null;
+    paymentMethod?: string;
+    billId?: string;
+    clearTable?: boolean;
+  }) {
+    const order =
+      input.order ??
+      (await fbModel.get<Row>(fbModel.tables.orders, input.orderId));
+    if (!order) return;
+
+    const lifecycle = String(order.lifecycleStatus ?? "OPEN").toUpperCase();
+    if (lifecycle !== "CLOSED") {
+      let paymentMode = input.paymentMethod ?? String(order.paymentMode ?? "Cash");
+      if (input.billId) {
+        const methods = new Set(
+          (await billPayments(input.billId)).map((p) => p.method.toUpperCase()),
+        );
+        if (methods.size > 1) paymentMode = "Split";
+        else if (methods.size === 1) paymentMode = [...methods][0]!;
+      }
+      await fbModel.update(fbModel.tables.orders, input.orderId, {
+        status: "Settled",
+        lifecycleStatus: "CLOSED",
+        paymentMode,
+        paidAt: order.paidAt ?? nowLabel(),
+      });
+    }
+
+    const sessionId = order.sessionId ? String(order.sessionId) : null;
+    if (!sessionId) return;
+
+    const session = await fbModel.get<Row>(fbModel.tables.tableSessions, sessionId);
+    if (session && String(session.status ?? "").toUpperCase() === "OPEN") {
+      await fbModel.update(fbModel.tables.tableSessions, sessionId, {
+        status: "CLOSED",
+        closedAt: nowIso(),
+      });
+      await TableReservationService.completeForSession(sessionId).catch((e) =>
+        console.warn(`[F&B] reservation completion skipped for session ${sessionId}:`, e),
+      );
+    }
+
+    if (input.clearTable === false) return;
+    const liveTableId = session?.liveTableId ? String(session.liveTableId) : null;
+    if (!liveTableId) return;
+    await fbModel.update(fbModel.tables.liveTables, liveTableId, {
+      housekeeping: "DIRTY",
+      guest: "—",
+      server: "—",
+      covers: 0,
+      durationMin: 0,
+      checkAmount: 0,
+      status: "Dirty",
+    });
+  },
+
   async printBill(billId: string) {
     const bill = await fbModel.get<Row>(fbModel.tables.bills, billId);
     if (!bill) throw new AppError("Bill not found", 404);
@@ -894,40 +953,17 @@ export const PosService = {
       ? ((await fbModel.get<Row>(fbModel.tables.bills, input.billId)) as Row)
       : ((await this.syncBillPaymentStatus(input.billId)) as Row);
 
-    if (String(updatedBill?.paymentStatus) === "PAID" && orderId && !roomCharge) {
-      const methods = new Set((await billPayments(input.billId)).map((p) => p.method.toUpperCase()));
-      await fbModel.update(fbModel.tables.orders, orderId, {
-        status: "Settled",
-        lifecycleStatus: "CLOSED",
-        paymentMode: methods.size > 1 ? "Split" : input.paymentMethod ?? "Cash",
-        paidAt: nowLabel(),
+    const billPaid =
+      roomCharge || String(updatedBill?.paymentStatus ?? "").toUpperCase() === "PAID";
+
+    if (billPaid && orderId) {
+      await this.closeSettledOrder({
+        orderId,
+        order,
+        paymentMethod: input.paymentMethod,
+        billId: input.billId,
+        clearTable: !roomCharge,
       });
-
-      const sessionId = order?.sessionId ? String(order.sessionId) : null;
-      if (sessionId) {
-        await fbModel.update(fbModel.tables.tableSessions, sessionId, {
-          status: "CLOSED",
-          closedAt: nowIso(),
-        });
-        await TableReservationService.completeForSession(sessionId).catch((e) =>
-          console.warn(`[F&B] reservation completion skipped for session ${sessionId}:`, e),
-        );
-        const session = await fbModel.get<Row>(fbModel.tables.tableSessions, sessionId);
-        if (session?.liveTableId) {
-          await fbModel.update(fbModel.tables.liveTables, String(session.liveTableId), {
-            housekeeping: "DIRTY",
-            guest: "—",
-            server: "—",
-            covers: 0,
-            durationMin: 0,
-            checkAmount: 0,
-            status: "Dirty",
-          });
-        }
-      }
-    }
-
-    if (orderId && (roomCharge || String(updatedBill?.paymentStatus) === "PAID")) {
       await consumeRecipesForOrder(orderId).catch((e) =>
         console.warn(`[F&B] recipe stock deduction skipped for order ${orderId}:`, e),
       );

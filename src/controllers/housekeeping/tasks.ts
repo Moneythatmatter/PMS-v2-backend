@@ -45,6 +45,17 @@ export async function createTask(req: Request, res: Response) {
   }
 }
 
+export async function createAndStartTask(req: Request, res: Response) {
+  try {
+    const row = await HkTaskService.createAndStart(
+      (req.body ?? {}) as Record<string, unknown>,
+    );
+    return ok(res, row, 201);
+  } catch (e) {
+    return fromError(res, e);
+  }
+}
+
 export async function assignTask(req: Request, res: Response) {
   try {
     const body = (req.body ?? {}) as {

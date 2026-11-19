@@ -125,6 +125,34 @@ async function loadContextForTable(table: Row) {
       limit: 1,
     });
     bill = bills[0] ?? null;
+
+    // Heal: bill already paid but order/session left open → close and treat table as free.
+    if (bill && String(bill.paymentStatus ?? "").toUpperCase() === "PAID") {
+      await PosService.closeSettledOrder({
+        orderId,
+        order,
+        billId: String(bill.id),
+        clearTable: true,
+      }).catch((e) =>
+        console.warn(`[F&B] heal paid order ${orderId} failed:`, e),
+      );
+      order = null;
+      bill = null;
+      session = null;
+      items = [];
+      kots = [];
+    }
+  }
+
+  // Orphan OPEN session with no open order (e.g. after settle) — close it.
+  if (session && !order) {
+    await fbModel
+      .update(fbModel.tables.tableSessions, String(session.id), {
+        status: "CLOSED",
+        closedAt: new Date().toISOString(),
+      })
+      .catch(() => null);
+    session = null;
   }
 
   const hasActiveKot = kots.some((k) =>
