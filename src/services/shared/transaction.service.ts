@@ -26,6 +26,75 @@ function normalizePaymentMethod(mode?: string): string {
 }
 
 /**
+ * Folio list is property + tenant scoped. Older ensure_folio_* RPCs omit tenant_id
+ * (and sometimes property_id), so the row exists but the API returns nothing.
+ */
+async function healFolioScope(
+  folioId: string,
+  bookingId?: string | null,
+): Promise<void> {
+  const id = String(folioId ?? "").trim();
+  if (!id) return;
+
+  const { data: folio, error: folioErr } = await supabase
+    .from(foModel.tables.folios)
+    .select("id, property_id, tenant_id, booking_id")
+    .eq("id", id)
+    .maybeSingle();
+  if (folioErr || !folio) return;
+
+  const patch: Record<string, string> = {};
+  let propertyId = String(folio.property_id ?? "").trim();
+  let tenantId = String(folio.tenant_id ?? "").trim();
+
+  const contextPropertyId = getActivePropertyId();
+  const contextTenantId = getActiveTenantId();
+  const bookingRef = String(bookingId ?? folio.booking_id ?? "").trim();
+
+  if ((!propertyId || !tenantId) && bookingRef) {
+    const { data: reservation } = await supabase
+      .from(foModel.tables.reservations)
+      .select("property_id, tenant_id")
+      .eq("id", bookingRef)
+      .maybeSingle();
+    if (!propertyId) {
+      propertyId = String(reservation?.property_id ?? "").trim();
+    }
+    if (!tenantId) {
+      tenantId = String(reservation?.tenant_id ?? "").trim();
+    }
+  }
+
+  if (!propertyId && contextPropertyId) propertyId = contextPropertyId;
+  if (!tenantId && contextTenantId) tenantId = contextTenantId;
+
+  if (!tenantId && propertyId) {
+    const { data: property } = await supabase
+      .from("properties")
+      .select("tenant_id")
+      .eq("id", propertyId)
+      .maybeSingle();
+    tenantId = String(property?.tenant_id ?? "").trim();
+  }
+
+  if (!String(folio.property_id ?? "").trim() && propertyId) {
+    patch.property_id = propertyId;
+  }
+  if (!String(folio.tenant_id ?? "").trim() && tenantId) {
+    patch.tenant_id = tenantId;
+  }
+  if (!Object.keys(patch).length) return;
+
+  const { error: updateErr } = await supabase
+    .from(foModel.tables.folios)
+    .update(patch)
+    .eq("id", id);
+  if (updateErr) {
+    console.warn(`[folios] heal scope failed for ${id}:`, updateErr.message);
+  }
+}
+
+/**
  * Cross-module payment ledger — FO checkout, reservation advance, F&B orders, etc.
  */
 export const TransactionService = {
@@ -141,7 +210,9 @@ export const TransactionService = {
       p_guest_id: guestId ?? null,
     });
     if (error) throw new Error(error.message);
-    return String(data);
+    const folioId = String(data);
+    await healFolioScope(folioId, bookingId);
+    return folioId;
   },
 
   async ensureFolioForGroup(groupId: string): Promise<string> {
@@ -149,7 +220,9 @@ export const TransactionService = {
       p_group_id: groupId,
     });
     if (error) throw new Error(error.message);
-    return String(data);
+    const folioId = String(data);
+    await healFolioScope(folioId);
+    return folioId;
   },
 
   /** Map legacy UI payment mode strings to enum. */

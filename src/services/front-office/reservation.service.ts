@@ -43,7 +43,7 @@ import {
   sanitizeReservationInput,
 } from "./reservation-enrich.js";
 import { getRoomByRef, resolveRoomId } from "./room-resolver.js";
-import { getActivePropertyId } from "../../utils/request-context.js";
+import { getActivePropertyId, getActiveTenantId } from "../../utils/request-context.js";
 import type { Guest } from "../../types/front-office.js";
 import {
   getReservationByKey,
@@ -254,8 +254,12 @@ async function ensureReservationFolio(
       reservation.id,
       reservation.guestId ?? null,
     );
-  } catch {
-    // Do not block reservation reads if folios schema is not applied yet
+  } catch (e) {
+    // Do not block check-in if folios schema/RPC is not applied yet
+    console.warn(
+      `[check-in] folio ensure failed for reservation ${reservation.id}:`,
+      e instanceof Error ? e.message : e,
+    );
   }
 }
 
@@ -522,6 +526,10 @@ export const ReservationService = {
       if (guestId || companionGuestIds.length) {
         await syncGuestsAfterCheckIn(reservationId, guestId || null, companionGuestIds);
       }
+      await ensureReservationFolio({
+        id: reservationId,
+        guestId: guestId || existing.guestId,
+      });
       return existing;
     }
     const stayGuestId = String(checkInExtras.guestId ?? existing.guestId ?? "");
@@ -1160,6 +1168,7 @@ export const ReservationService = {
     companionGuestIds: string[] = [],
   ): Promise<ReservationGuestLink[]> {
     const propertyId = getActivePropertyId();
+    const tenantId = getActiveTenantId();
     const { error: delErr } = await supabase
       .from(foModel.tables.reservationGuests)
       .delete()
@@ -1170,6 +1179,7 @@ export const ReservationService = {
     if (primaryGuestId) {
       rows.push({
         property_id: propertyId ?? null,
+        tenant_id: tenantId ?? null,
         reservation_id: reservationId,
         guest_id: primaryGuestId,
         role: "PRIMARY",
@@ -1179,6 +1189,7 @@ export const ReservationService = {
       if (!guestId || guestId === primaryGuestId) continue;
       rows.push({
         property_id: propertyId ?? null,
+        tenant_id: tenantId ?? null,
         reservation_id: reservationId,
         guest_id: guestId,
         role: "COMPANION",

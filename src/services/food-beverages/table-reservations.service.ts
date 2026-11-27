@@ -369,9 +369,39 @@ async function setStatus(id: string, patch: Row) {
 
 let lastSweep = 0;
 let sweeping: Promise<{ noShows: number; completed: number }> | null = null;
+/** When Supabase pool/schema-cache fails, pause sweeps so login/API traffic can recover. */
+let sweepCooldownUntil = 0;
+
+function isDbPressureError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /schema cache|Timed out acquiring connection|connection pool|PGRST003|502|503|504|fetch failed|ECONNRESET|ETIMEDOUT/i.test(
+    message,
+  );
+}
 
 async function runSweep() {
-  const [settings, rows] = await Promise.all([loadSettings(), listByStatus(["Confirmed", "Seated"])]);
+  if (Date.now() < sweepCooldownUntil) {
+    return { noShows: 0, completed: 0 };
+  }
+
+  let settings: Awaited<ReturnType<typeof loadSettings>>;
+  let rows: Row[];
+  try {
+    [settings, rows] = await Promise.all([
+      loadSettings(),
+      listByStatus(["Confirmed", "Seated"]),
+    ]);
+  } catch (error) {
+    if (isDbPressureError(error)) {
+      sweepCooldownUntil = Date.now() + 5 * 60_000;
+      console.warn(
+        "[reservations] sweep paused 5m after DB pressure:",
+        error instanceof Error ? error.message : error,
+      );
+    }
+    throw error;
+  }
+
   const now = Date.now();
   let noShows = 0;
   let completed = 0;
@@ -660,13 +690,24 @@ export const TableReservationService = {
     return this.getSettings();
   },
 
-  startSweeper(intervalMs = 60_000) {
+  startSweeper(intervalMs = 120_000) {
     const timer = setInterval(() => {
+      if (Date.now() < sweepCooldownUntil) return;
       this.sweep({ force: true })
         .then(({ noShows, completed }) => {
           if (noShows || completed) console.log(`[reservations] auto no-show: ${noShows}, completed: ${completed}`);
         })
-        .catch((e) => console.warn("[reservations] sweep failed:", e));
+        .catch((e) => {
+          if (isDbPressureError(e)) {
+            sweepCooldownUntil = Date.now() + 5 * 60_000;
+            console.warn(
+              "[reservations] sweep paused 5m after DB pressure:",
+              e instanceof Error ? e.message : e,
+            );
+            return;
+          }
+          console.warn("[reservations] sweep failed:", e);
+        });
     }, intervalMs);
     timer.unref?.();
   },

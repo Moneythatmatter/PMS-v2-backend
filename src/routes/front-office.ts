@@ -20,12 +20,11 @@ import {
 } from "../models/front-office/index.js";
 import {
   guestCreateSchema,
-  guestDocumentCreateSchema,
-  guestDocumentUpdateSchema,
   guestUpdateSchema,
   paymentCreateSchema,
   paymentUpdateSchema,
 } from "../validators/front-office.js";
+import * as guestDocuments from "../controllers/front-office/guest-documents.js";
 import type { Guest } from "../types/front-office.js";
 import {
   assertGuestContactUnique,
@@ -39,7 +38,6 @@ import * as cashierSessions from "../controllers/front-office/cashier-sessions.j
 import * as dayClosing from "../controllers/front-office/day-closing.js";
 import * as nightAudit from "../controllers/front-office/night-audit.js";
 import * as guestPortal from "../controllers/front-office/guest-portal.js";
-import { getRequestStore } from "../utils/request-context.js";
 import { fromError, ok } from "../utils/response.js";
 import {
   attachPartyData,
@@ -185,27 +183,14 @@ mountCrud(
     listFilters: (req) => ({ guest_id: req.query.guestId as string | undefined }),
   }),
 );
-mountCrud(
-  router,
-  "/guest-documents",
-  createCrudController({
-    table: foModel.tables.guestDocuments,
-    idPrefix: "GD",
-    orderBy: "created_at",
-    createSchema: guestDocumentCreateSchema,
-    updateSchema: guestDocumentUpdateSchema,
-    listFilters: (req) => {
-      const guestId = req.query.guestId as string | undefined;
-      const reservationId = req.query.reservationId as string | undefined;
-      // Never list every document (payloads are large) — require a scope.
-      if (!guestId && !reservationId) return { guest_id: "__none__" };
-      return { guest_id: guestId, reservation_id: reservationId };
-    },
-    beforeCreate: async (body) => {
-      body.uploadedBy = getRequestStore()?.userId ?? body.uploadedBy ?? null;
-    },
-  }),
-);
+// Guest ID docs: uses public.guest_documents when present, else local .data fallback
+// (table is often missing until fo-guest-documents.sql is applied).
+router.get("/guest-documents", guestDocuments.listGuestDocuments);
+router.get("/guest-documents/:id", guestDocuments.getGuestDocument);
+router.post("/guest-documents", guestDocuments.createGuestDocument);
+router.put("/guest-documents/:id", guestDocuments.updateGuestDocument);
+router.patch("/guest-documents/:id", guestDocuments.updateGuestDocument);
+router.delete("/guest-documents/:id", guestDocuments.removeGuestDocument);
 
 // Billing
 mountCrud(

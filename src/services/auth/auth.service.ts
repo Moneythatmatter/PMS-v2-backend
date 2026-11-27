@@ -56,22 +56,52 @@ function signToken(user: AuthUserPublic): string {
   });
 }
 
-async function findByEmail(email: string): Promise<AuthUserRow | null> {
-  const { data, error } = await supabase
-    .from(USERS_TABLE)
-    .select("*")
-    .eq("email", email.toLowerCase())
-    .maybeSingle();
+function isTransientDbError(message: string): boolean {
+  return /schema cache|Timed out acquiring connection|connection pool|PGRST003|502|503|504|fetch failed|ECONNRESET|ETIMEDOUT/i.test(
+    message,
+  );
+}
 
-  if (error) {
-    throw new AppError(
-      `Auth database error: ${error.message}. Did you run sql/auth-users-schema.sql?`,
+function authDbError(message: string): AppError {
+  if (isTransientDbError(message)) {
+    return new AppError(
+      `Auth database temporarily unavailable: ${message}. Check Supabase project status / connection pool, then retry.`,
+      503,
+      "DATABASE_UNAVAILABLE",
+    );
+  }
+  if (/relation .*users.* does not exist|Could not find the table/i.test(message)) {
+    return new AppError(
+      `Auth database error: ${message}. Did you run sql/auth-users-schema.sql?`,
       500,
       "DATABASE_ERROR",
     );
   }
-  if (!data) return null;
-  return toCamel<AuthUserRow>(data);
+  return new AppError(`Auth database error: ${message}`, 500, "DATABASE_ERROR");
+}
+
+async function findByEmail(email: string): Promise<AuthUserRow | null> {
+  const normalized = email.toLowerCase();
+  let lastMessage = "";
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const { data, error } = await supabase
+      .from(USERS_TABLE)
+      .select("*")
+      .eq("email", normalized)
+      .maybeSingle();
+
+    if (!error) {
+      if (!data) return null;
+      return toCamel<AuthUserRow>(data);
+    }
+
+    lastMessage = error.message;
+    if (!isTransientDbError(lastMessage) || attempt === 3) break;
+    await new Promise((r) => setTimeout(r, 250 * attempt));
+  }
+
+  throw authDbError(lastMessage || "Unknown database error");
 }
 
 async function findById(id: string): Promise<AuthUserRow | null> {

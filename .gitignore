@@ -33,6 +33,9 @@ yarn-error.log*
 # env files (can opt-in for committing if needed)
 .env*
 
+# Local guest ID document fallback when Supabase table is not applied
+.data/
+
 # vercel
 .vercel
 
