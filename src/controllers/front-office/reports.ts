@@ -41,9 +41,15 @@ function taxGroupOf(category: string) {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+const IN_HOUSE_STATUSES = new Set(["Checked In", "In-House"]);
+const CLOSED_STATUSES = new Set(["Cancelled", "No Show", "Checked Out"]);
+
 const REPORT_TYPES = [
   "arrival",
+  "expected-arrival",
   "departure",
+  "expected-departure",
+  "in-house",
   "occupancy",
   "revenue",
   "cashier",
@@ -164,6 +170,32 @@ export async function getReport(req: Request, res: Response) {
       const inDay = dayOf(r.checkIn);
       const outDay = dayOf(r.checkOut) || inDay;
       return Math.max(1, daysBetween(inDay, outDay).length - 1);
+    };
+
+    const stayDetailRow = (r: Reservation, idSuffix?: string) => {
+      const bookingId = reservationDisplayNo(r);
+      const inDay = dayOf(r.checkIn);
+      const outDay = dayOf(r.checkOut) || inDay;
+      return {
+        id: idSuffix ? `${String(r.id ?? bookingId)}-${idSuffix}` : String(r.id ?? bookingId),
+        bookingId,
+        guestName: String(r.guestName ?? "—"),
+        phone: String(r.phone ?? ""),
+        roomNo: String(r.roomNo ?? "TBA"),
+        roomType: String(r.roomType ?? "—"),
+        checkIn: inDay || "—",
+        checkOut: outDay || "—",
+        nights: stayNights(r),
+        adults: Number(r.adults ?? 0),
+        children: Number(r.children ?? 0),
+        source: String(r.source ?? r.sourceName ?? "—"),
+        tariffPlan: String(r.tariffPlan ?? "—"),
+        companyName: String(r.companyName ?? r.company ?? "—"),
+        bookingType: r.companyId || r.companyName ? "Company" : "Individual",
+        balance: round2(Number(r.balance ?? 0)),
+        paymentMode: String(r.paymentMode ?? "—"),
+        status: String(r.status ?? "—"),
+      };
     };
 
     const occupancyByRoomType = () => {
@@ -450,8 +482,7 @@ export async function getReport(req: Request, res: Response) {
             .filter(
               (r) =>
                 inRange(r.checkIn) &&
-                r.status !== "Cancelled" &&
-                r.status !== "Checked Out",
+                !CLOSED_STATUSES.has(String(r.status ?? "")),
             )
             .map((r) => ({
               bookingId: reservationDisplayNo(r),
@@ -462,6 +493,31 @@ export async function getReport(req: Request, res: Response) {
               status: r.status,
               source: r.source,
             }));
+        case "expected-arrival":
+          return reservations
+            .filter((r) => {
+              const status = String(r.status ?? "");
+              return (
+                inRange(r.checkIn) &&
+                !CLOSED_STATUSES.has(status) &&
+                !IN_HOUSE_STATUSES.has(status)
+              );
+            })
+            .map((r, index) => stayDetailRow(r, String(index)));
+        case "expected-departure":
+          return reservations
+            .filter((r) => {
+              const status = String(r.status ?? "");
+              return inRange(r.checkOut) && IN_HOUSE_STATUSES.has(status);
+            })
+            .map((r, index) => stayDetailRow(r, String(index)));
+        case "in-house":
+          return allReservations
+            .filter((r) => {
+              const status = String(r.status ?? "");
+              return IN_HOUSE_STATUSES.has(status) && stayOverlaps(r);
+            })
+            .map((r, index) => stayDetailRow(r, String(index)));
         case "departure":
           return reservations
             .filter(

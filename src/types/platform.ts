@@ -75,7 +75,7 @@ export const PLATFORM_ACCESS_GROUPS = [
       { label: "Payments", path: "/frontoffice/payments" },
       { label: "Company Bills", path: "/frontoffice/company-bills" },
       { label: "Room Transfer", path: "/frontoffice/room-transfer" },
-      { label: "Extend Stay", path: "/frontoffice/extend-stay" },
+      { label: "Amend Stay", path: "/frontoffice/extend-stay" },
       { label: "Cashier · My Shift", path: "/frontoffice/cashier/session" },
       { label: "Cashier · History & Approvals", path: "/frontoffice/cashier/history" },
       { label: "Day Closing", path: "/frontoffice/day-closing" },
